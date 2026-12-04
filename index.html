@@ -3469,7 +3469,7 @@ function renderDialerMain() {
       <div class="dialer-progress">${dialer.tabId === 'zombie' ? '🧟 Zombies' : '📚 Stacked'} · ${pos} of ${total}</div>
       <div style="width:70px;"></div>
     </div>
-    <div class="dialer-stats">📞 ${dialer.stats.called} called · 💬 ${dialer.stats.talked} talked</div>
+    <div class="dialer-stats">📞 ${dialer.stats.called} called · 💬 ${dialer.stats.talked} talked · <label style="cursor:pointer;"><input type="checkbox" ${szAutoCallOn() ? 'checked' : ''} onchange="localStorage.setItem('szAutoCall', this.checked ? '1' : '0')"> Auto-call next</label></div>
     <div class="dialer-card-wrap">
     <button class="dialer-side-btn dialer-side-prev" onclick="dialerPrev()" title="Previous">‹</button>
     <div class="dialer-card">
@@ -3494,7 +3494,8 @@ function renderDialerMain() {
       ${lead.whyHot ? `<div class="dialer-why">&ldquo;${escapeHtml(lead.whyHot)}&rdquo;</div>` : ''}
       ${cadenceTracker(target)}
       ${phone ? `
-        <a class="dial-call" href="tel:${digits}" onclick="logDialClick(dialer.tabId,'${escapeHtml(lead.key)}');ensureQuoContact('${escapeHtml((isHeir ? heir.name : lead.mainPocName) || '').replace(/'/g, "\\'")}', '${digits}', '${escapeHtml(fullAddressStr(lead)).replace(/'/g, "\\'")}')">📞 ${escapeHtml(formatPhone(phone))}</a>
+        <button class="dial-call" onclick="ghlCallCurrent()">📞 Call ${escapeHtml(formatPhone(phone))}</button>
+        <a class="dial-direct" href="tel:${digits}" onclick="logDialClick(dialer.tabId,'${escapeHtml(lead.key)}');ensureQuoContact('${escapeHtml((isHeir ? heir.name : lead.mainPocName) || '').replace(/'/g, "\\'")}', '${digits}', '${escapeHtml(fullAddressStr(lead)).replace(/'/g, "\\'")}')" style="display:block;text-align:center;color:#8a97a8;font-size:13px;margin-top:6px;">or dial direct</a>
         <button class="dial-text" onclick="${smsArgs}">💬 Text</button>
       ` : '<div class="dialer-nophone">No phone on file</div>'}
     </div>
@@ -3674,14 +3675,45 @@ async function dialerApplyOutcome(outcomeId, opts) {
       showToast('Send the intro SMS, then continue →');
     }
     renderDialerMain();
+    if (!oc.promptSms) szAutoCallNext();
   } finally {
     dialerApplying = false;
   }
 }
+
+// ---- HighLevel call bridge: S&Z CRM stays the screen, HighLevel places the call ----
+const SZ_CALL_BRIDGE_URL = 'https://szcallbridge-g7r5rtiyba-uc.a.run.app';
+const SZ_CALL_TAG = 'sz-ga-call';
+function szAutoCallOn() { try { return localStorage.getItem('szAutoCall') !== '0'; } catch (e) { return true; } }
+let szCallBusy = false, szLastCallKey = '';
+async function ghlCallCurrent() {
+  if (szCallBusy || !dialer) return;
+  const cur = dialerCurrent();
+  if (!cur) return;
+  const { lead, heir } = cur;
+  const phone = heir ? (heir.phone || '') : (lead.phone || '');
+  const digits = digitsOnly(phone);
+  if (digits.length < 10) return;
+  const key = lead.key + '|' + digits;
+  if (key === szLastCallKey) return;
+  szCallBusy = true; szLastCallKey = key;
+  try {
+    logDialClick(dialer.tabId, lead.key);
+    ensureQuoContact((heir ? heir.name : lead.mainPocName) || '', digits, fullAddressStr(lead));
+    const tok = (typeof auth !== 'undefined' && auth.currentUser) ? await auth.currentUser.getIdToken() : '';
+    const r = await fetch(SZ_CALL_BRIDGE_URL, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + tok }, body: JSON.stringify({ action: 'startCall', name: heir ? heir.name : (lead.mainPocName || ''), phone: digits, address1: lead.address || '', city: lead.city || '', state: lead.state || '', postalCode: lead.zip || '', tag: SZ_CALL_TAG }) });
+    const j = await r.json().catch(() => ({}));
+    if (j && j.ok) showToast('Calling via HighLevel — your phone will ring', 'success');
+    else { showToast('HighLevel call failed — use direct dial', 'error'); szLastCallKey = ''; }
+  } catch (e) { showToast('HighLevel call failed — use direct dial', 'error'); szLastCallKey = ''; }
+  finally { szCallBusy = false; }
+}
+function szAutoCallNext() { if (szAutoCallOn()) ghlCallCurrent(); }
 function dialerNext() {
   if (!dialer) return;
   dialer.idx++;
   renderDialerMain();
+  szAutoCallNext();
 }
 async function recycleLead() {
   const cur = dialerCurrent();
